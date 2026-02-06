@@ -1,7 +1,9 @@
 use crate::{
-    code::execute::SnippetExecutor,
+    code::execute::{ProcessStatus, SnippetExecutor},
     commands::{
-        listener::{Command, CommandListener},
+        keyboard::KeyboardEvent,
+        listener::{Command, CommandListener, InputEvent, InputSource},
+        pty_key_encoding::encode_key_event,
         speaker_notes::{SpeakerNotesEvent, SpeakerNotesEventPublisher},
     },
     config::{KeyBindingsConfig, SlideTransitionConfig, SlideTransitionStyleConfig},
@@ -33,7 +35,9 @@ use crate::{
         collapse_horizontal::CollapseHorizontalAnimation, fade::FadeAnimation,
         slide_horizontal::SlideHorizontalAnimation,
     },
+    ui::execution::pty::PtySnippetHandle,
 };
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{
     fmt::Display,
     io::{self},
@@ -70,6 +74,7 @@ pub struct Presenter<'a> {
     options: PresenterOptions,
     speaker_notes_event_publisher: Option<SpeakerNotesEventPublisher>,
     poller: Poller,
+    input_mode: PresenterInputMode,
 }
 
 impl<'a> Presenter<'a> {
@@ -100,6 +105,7 @@ impl<'a> Presenter<'a> {
             options,
             speaker_notes_event_publisher,
             poller: Poller::launch(),
+            input_mode: PresenterInputMode::Normal,
         }
     }
 
@@ -125,28 +131,32 @@ impl<'a> Presenter<'a> {
                     self.render(&mut drawer)?;
                 }
 
-                let command = match self.listener.try_next_command()? {
-                    Some(command) => command,
-                    _ => match self.resources.resources_modified() {
-                        true => Command::Reload,
+                self.sync_pty_input_mode();
+                let command_effect = match self.listener.try_next_input(self.current_input_source())? {
+                    Some(event) => self.apply_input_event(event),
+                    None => match self.resources.resources_modified() {
+                        true => self.apply_command(Command::Reload),
                         false => {
                             if self.check_async_error() {
+                                self.input_mode = PresenterInputMode::Normal;
                                 break;
                             }
                             continue;
                         }
                     },
                 };
-                match self.apply_command(command) {
+                match command_effect {
                     CommandSideEffect::Exit => {
                         self.publish_event(SpeakerNotesEvent::Exit)?;
                         return Ok(());
                     }
                     CommandSideEffect::Suspend => {
+                        self.input_mode = PresenterInputMode::Normal;
                         self.suspend(&mut drawer);
                         break;
                     }
                     CommandSideEffect::Reload => {
+                        self.input_mode = PresenterInputMode::Normal;
                         self.try_reload(path, false)?;
                         break;
                     }
@@ -155,10 +165,12 @@ impl<'a> Presenter<'a> {
                         break;
                     }
                     CommandSideEffect::AnimateNextSlide => {
+                        self.sync_pty_input_mode();
                         self.animate_next_slide(&mut drawer)?;
                         break;
                     }
                     CommandSideEffect::AnimatePreviousSlide => {
+                        self.sync_pty_input_mode();
                         self.animate_previous_slide(&mut drawer)?;
                         break;
                     }
@@ -251,6 +263,67 @@ impl<'a> Presenter<'a> {
         // If the screen is too small, simply ignore this. Eventually the user will resize the
         // screen.
         if matches!(result, Err(RenderError::TerminalTooSmall)) { Ok(()) } else { result }
+    }
+
+    fn current_input_source(&self) -> InputSource {
+        match self.input_mode {
+            PresenterInputMode::Normal => InputSource::Commands,
+            PresenterInputMode::PtyInput { .. } => InputSource::Keyboard,
+        }
+    }
+
+    fn apply_input_event(&mut self, event: InputEvent) -> CommandSideEffect {
+        match event {
+            InputEvent::Command(command) => self.apply_command(command),
+            InputEvent::Keyboard(event) => self.apply_keyboard_event(event),
+        }
+    }
+
+    fn apply_keyboard_event(&mut self, event: KeyboardEvent) -> CommandSideEffect {
+        match event {
+            KeyboardEvent::Resize => CommandSideEffect::Redraw,
+            KeyboardEvent::Key(event) => {
+                let PresenterInputMode::PtyInput { handle } = &self.input_mode else {
+                    return CommandSideEffect::None;
+                };
+                let handle = handle.clone();
+                if is_release_pty_key(&event) {
+                    self.input_mode = PresenterInputMode::Normal;
+                    return CommandSideEffect::Redraw;
+                }
+                let Some(bytes) = encode_key_event(event) else {
+                    return CommandSideEffect::None;
+                };
+                if handle.send_input(&bytes).is_err() {
+                    self.input_mode = PresenterInputMode::Normal;
+                    return CommandSideEffect::Redraw;
+                }
+                CommandSideEffect::None
+            }
+        }
+    }
+
+    fn sync_pty_input_mode(&mut self) {
+        let current_slide = match &self.state {
+            PresenterState::Presenting(presentation) => presentation.current_slide(),
+            _ => {
+                self.input_mode = PresenterInputMode::Normal;
+                return;
+            }
+        };
+        let running_handles: Vec<_> = current_slide
+            .visible_interactive_pty_handles()
+            .into_iter()
+            .filter(|handle| matches!(handle.process_status(), Some(ProcessStatus::Running)))
+            .collect();
+
+        match running_handles.as_slice() {
+            [handle] => match &self.input_mode {
+                PresenterInputMode::PtyInput { handle: current } if current.is_same_instance(handle) => (),
+                _ => self.input_mode = PresenterInputMode::PtyInput { handle: handle.clone() },
+            },
+            _ => self.input_mode = PresenterInputMode::Normal,
+        }
     }
 
     fn apply_command(&mut self, command: Command) -> CommandSideEffect {
@@ -615,6 +688,15 @@ impl<'a> Presenter<'a> {
             }
         }
     }
+}
+
+fn is_release_pty_key(event: &KeyEvent) -> bool {
+    event.modifiers.contains(KeyModifiers::CONTROL) && matches!(event.code, KeyCode::Char('g' | 'G'))
+}
+
+enum PresenterInputMode {
+    Normal,
+    PtyInput { handle: PtySnippetHandle },
 }
 
 enum CommandSideEffect {

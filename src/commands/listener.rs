@@ -1,5 +1,5 @@
 use super::{
-    keyboard::{CommandKeyBindings, KeyBindingsValidationError, KeyboardListener},
+    keyboard::{CommandKeyBindings, KeyBindingsValidationError, KeyboardEvent, KeyboardListener},
     speaker_notes::{SpeakerNotesEvent, SpeakerNotesEventListener},
 };
 use crate::{config::KeyBindingsConfig, presenter::PresentationError};
@@ -13,6 +13,18 @@ pub struct CommandListener {
     speaker_notes_event_listener: Option<SpeakerNotesEventListener>,
 }
 
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum InputSource {
+    Commands,
+    Keyboard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InputEvent {
+    Command(Command),
+    Keyboard(KeyboardEvent),
+}
+
 impl CommandListener {
     /// Create a new command source over the given presentation path.
     pub fn new(
@@ -23,21 +35,26 @@ impl CommandListener {
         Ok(Self { keyboard: KeyboardListener::new(bindings), speaker_notes_event_listener })
     }
 
-    /// Try to get the next command.
+    /// Try to get the next input event.
     ///
-    /// This attempts to get a command and returns `Ok(None)` on timeout.
-    pub(crate) fn try_next_command(&mut self) -> Result<Option<Command>, PresentationError> {
+    /// This attempts to get input and returns `Ok(None)` on timeout.
+    pub(crate) fn try_next_input(&mut self, source: InputSource) -> Result<Option<InputEvent>, PresentationError> {
         if let Some(receiver) = &self.speaker_notes_event_listener {
             if let Some(msg) = receiver.try_recv()? {
                 let command = match msg {
                     SpeakerNotesEvent::GoTo { slide, chunk } => Command::GoToSlideChunk { slide, chunk },
                     SpeakerNotesEvent::Exit => Command::Exit,
                 };
-                return Ok(Some(command));
+                return Ok(Some(InputEvent::Command(command)));
             }
         }
-        match self.keyboard.poll_next_command(Duration::from_millis(20))? {
-            Some(command) => Ok(Some(command)),
+        let timeout = Duration::from_millis(20);
+        let event = match source {
+            InputSource::Commands => self.keyboard.poll_next_command(timeout)?.map(InputEvent::Command),
+            InputSource::Keyboard => self.keyboard.poll_next_event(timeout)?.map(InputEvent::Keyboard),
+        };
+        match event {
+            Some(event) => Ok(Some(event)),
             None => Ok(None),
         }
     }

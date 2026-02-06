@@ -444,7 +444,7 @@ pub enum SnippetBlockParseError {
     #[error("invalid width: {0}")]
     InvalidWidth(PercentParseError),
 
-    #[error("invalid pty args, expected '[standby:]<columns>:<rows>'")]
+    #[error("invalid pty args, expected flags ('interactive', 'standby') and/or '<columns>:<rows>'")]
     InvalidPtyArgs,
 
     #[error("duplicate attribute: {0}")]
@@ -739,34 +739,51 @@ pub(crate) struct PtyArgs {
     pub(crate) columns: Option<u16>,
     pub(crate) rows: Option<u16>,
     pub(crate) standby: bool,
+    pub(crate) interactive: bool,
 }
 
 impl FromStr for PtyArgs {
     type Err = SnippetBlockParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let mut standby = false;
-        let s = match s.strip_prefix("standby") {
-            Some(rest) => {
-                let rest = match rest.get(..1) {
-                    Some(":") => &rest[1..],
-                    Some(_) => return Err(SnippetBlockParseError::InvalidPtyArgs),
-                    None => rest,
-                };
-                standby = true;
-                rest
-            }
-            None => s,
-        };
         if s.is_empty() {
-            return Ok(Self { standby, ..Default::default() });
+            return Ok(Default::default());
         }
-        let Some((columns, rows)) = s.split_once(':') else {
-            return Err(SnippetBlockParseError::InvalidPtyArgs);
+
+        let mut standby = false;
+        let mut interactive = false;
+        let mut dimensions = Vec::new();
+
+        for token in s.split(':') {
+            if token.is_empty() {
+                return Err(SnippetBlockParseError::InvalidPtyArgs);
+            }
+            match token {
+                "standby" => {
+                    if standby {
+                        return Err(SnippetBlockParseError::InvalidPtyArgs);
+                    }
+                    standby = true;
+                }
+                "interactive" => {
+                    if interactive {
+                        return Err(SnippetBlockParseError::InvalidPtyArgs);
+                    }
+                    interactive = true;
+                }
+                token => {
+                    let value = token.parse::<u16>().map_err(|_| SnippetBlockParseError::InvalidPtyArgs)?;
+                    dimensions.push(value);
+                }
+            }
+        }
+
+        let (columns, rows) = match dimensions.as_slice() {
+            [] => (None, None),
+            [columns, rows] => (Some(*columns), Some(*rows)),
+            _ => return Err(SnippetBlockParseError::InvalidPtyArgs),
         };
-        let columns = columns.parse().map_err(|_| SnippetBlockParseError::InvalidPtyArgs)?;
-        let rows = rows.parse().map_err(|_| SnippetBlockParseError::InvalidPtyArgs)?;
-        Ok(Self { columns: Some(columns), rows: Some(rows), standby })
+        Ok(Self { columns, rows, standby, interactive })
     }
 }
 
@@ -1069,6 +1086,45 @@ println!("Hello world");
                 ..Default::default()
             })
         );
+    }
+
+    #[rstest]
+    #[case::default("bash +pty +exec", PtyArgs::default())]
+    #[case::interactive(
+        "bash +pty:interactive +exec",
+        PtyArgs { interactive: true, ..Default::default() }
+    )]
+    #[case::standby(
+        "bash +pty:standby +exec",
+        PtyArgs { standby: true, ..Default::default() }
+    )]
+    #[case::size(
+        "bash +pty:80:24 +exec",
+        PtyArgs { columns: Some(80), rows: Some(24), ..Default::default() }
+    )]
+    #[case::interactive_standby_size(
+        "bash +pty:interactive:standby:80:24 +exec",
+        PtyArgs { columns: Some(80), rows: Some(24), standby: true, interactive: true }
+    )]
+    #[case::standby_interactive_size(
+        "bash +pty:standby:interactive:80:24 +exec",
+        PtyArgs { columns: Some(80), rows: Some(24), standby: true, interactive: true }
+    )]
+    fn parse_pty_args(#[case] input: &str, #[case] expected: PtyArgs) {
+        let attributes = parse_attributes(input);
+        let SnippetExecution::Exec(args) = attributes.execution else { panic!("not an exec snippet") };
+        let parsed = args.pty.expect("missing pty args");
+        assert_eq!(parsed, expected);
+    }
+
+    #[rstest]
+    #[case("bash +pty:interactive:interactive +exec")]
+    #[case("bash +pty:standby:standby +exec")]
+    #[case("bash +pty:standby:80 +exec")]
+    #[case("bash +pty:standby:80:24:10 +exec")]
+    #[case("bash +pty:potato +exec")]
+    fn invalid_pty_args(#[case] input: &str) {
+        try_parse_attributes(input).expect_err("expected parsing to fail");
     }
 
     #[rstest]

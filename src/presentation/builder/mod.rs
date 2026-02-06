@@ -31,7 +31,7 @@ use crate::{
     },
     third_party::ThirdPartyRender,
     ui::{
-        execution::output::WrappedSnippetHandle,
+        execution::{output::WrappedSnippetHandle, pty::PtySnippetHandle},
         footer::{FooterGenerator, FooterVariables},
         modals::{IndexBuilder, KeyBindingsModalBuilder},
         separator::RenderSeparator,
@@ -162,6 +162,7 @@ pub(crate) struct PresentationBuilder<'a, 'b> {
     slide_chunks: Vec<SlideChunk>,
     chunk_operations: Vec<RenderOperation>,
     chunk_mutators: Vec<Box<dyn ChunkMutator>>,
+    chunk_interactive_pty_handles: Vec<PtySnippetHandle>,
     slide_builders: Vec<SlideBuilder>,
     highlighter: SnippetHighlighter,
     snippet_executor: Arc<SnippetExecutor>,
@@ -202,6 +203,7 @@ impl<'a, 'b> PresentationBuilder<'a, 'b> {
             slide_chunks: Vec::new(),
             chunk_operations: Vec::new(),
             chunk_mutators: Vec::new(),
+            chunk_interactive_pty_handles: Vec::new(),
             slide_builders: Vec::new(),
             highlighter: SnippetHighlighter::default(),
             snippet_executor: code_executor,
@@ -456,16 +458,20 @@ impl<'a, 'b> PresentationBuilder<'a, 'b> {
         if self.options.pause_create_new_slide {
             let operations = self.chunk_operations.clone();
             let slide_state = self.slide_state.clone();
+            let interactive_pty_handles = self.chunk_interactive_pty_handles.clone();
             self.terminate_slide();
             self.chunk_operations = operations;
             self.slide_state = slide_state;
+            self.chunk_interactive_pty_handles = interactive_pty_handles;
             return;
         }
         self.slide_state.last_chunk_ended_in_list = matches!(self.slide_state.last_element, LastElement::List { .. });
 
         let chunk_operations = mem::take(&mut self.chunk_operations);
         let mutators = mem::take(&mut self.chunk_mutators);
-        self.slide_chunks.push(SlideChunk::new(chunk_operations, mutators));
+        let interactive_pty_handles = mem::take(&mut self.chunk_interactive_pty_handles);
+        let chunk = SlideChunk::new(chunk_operations, mutators).with_interactive_pty_handles(interactive_pty_handles);
+        self.slide_chunks.push(chunk);
     }
 
     fn push_paragraph(&mut self, lines: Vec<Line<RawColor>>) -> BuildResult {
@@ -518,9 +524,11 @@ impl<'a, 'b> PresentationBuilder<'a, 'b> {
     fn terminate_slide(&mut self) {
         let operations = mem::take(&mut self.chunk_operations);
         let mutators = mem::take(&mut self.chunk_mutators);
+        let interactive_pty_handles = mem::take(&mut self.chunk_interactive_pty_handles);
         // Don't allow a last empty pause in slide since it adds nothing
         if self.slide_chunks.is_empty() || !Self::is_chunk_empty(&operations) {
-            self.slide_chunks.push(SlideChunk::new(operations, mutators));
+            let chunk = SlideChunk::new(operations, mutators).with_interactive_pty_handles(interactive_pty_handles);
+            self.slide_chunks.push(chunk);
         }
         let chunks = mem::take(&mut self.slide_chunks);
 

@@ -1,4 +1,4 @@
-use crate::{config::OptionsConfig, render::operation::RenderOperation};
+use crate::{config::OptionsConfig, render::operation::RenderOperation, ui::execution::pty::PtySnippetHandle};
 use serde::Deserialize;
 use std::{
     cell::RefCell,
@@ -268,6 +268,14 @@ impl Slide {
         self.chunks.iter()
     }
 
+    pub(crate) fn visible_interactive_pty_handles(&self) -> Vec<PtySnippetHandle> {
+        self.chunks
+            .iter()
+            .take(self.visible_chunks)
+            .flat_map(|chunk| chunk.interactive_pty_handles().iter().cloned())
+            .collect()
+    }
+
     pub(crate) fn current_chunk_index(&self) -> usize {
         self.visible_chunks.saturating_sub(1)
     }
@@ -333,15 +341,25 @@ impl From<Vec<RenderOperation>> for Slide {
 pub(crate) struct SlideChunk {
     operations: Vec<RenderOperation>,
     mutators: Vec<Box<dyn ChunkMutator>>,
+    interactive_pty_handles: Vec<PtySnippetHandle>,
 }
 
 impl SlideChunk {
     pub(crate) fn new(operations: Vec<RenderOperation>, mutators: Vec<Box<dyn ChunkMutator>>) -> Self {
-        Self { operations, mutators }
+        Self { operations, mutators, interactive_pty_handles: Vec::new() }
+    }
+
+    pub(crate) fn with_interactive_pty_handles(mut self, handles: Vec<PtySnippetHandle>) -> Self {
+        self.interactive_pty_handles = handles;
+        self
     }
 
     pub(crate) fn iter_operations(&self) -> impl Iterator<Item = &RenderOperation> + Clone {
         self.operations.iter()
+    }
+
+    pub(crate) fn interactive_pty_handles(&self) -> &[PtySnippetHandle] {
+        &self.interactive_pty_handles
     }
 
     pub(crate) fn pop_last(&mut self) -> Option<RenderOperation> {

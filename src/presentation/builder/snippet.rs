@@ -390,6 +390,9 @@ impl PresentationBuilder<'_, '_> {
     }
 
     fn push_pty_code_execution(&mut self, handle: PtySnippetHandle) -> BuildResult {
+        if handle.interactive() {
+            self.chunk_interactive_pty_handles.push(handle.clone());
+        }
         let snippet = handle.snippet();
         let mut style = self.theme.pty_output.clone();
         if snippet.attributes.no_background {

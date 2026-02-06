@@ -47,6 +47,7 @@ struct Inner {
     actual_size: WindowSize,
     update_size: bool,
     standby: bool,
+    interactive: bool,
     policy: RenderAsyncStartPolicy,
     state: State,
 }
@@ -60,6 +61,7 @@ impl fmt::Debug for Inner {
             .field("actual_size", &self.actual_size)
             .field("update_size", &self.update_size)
             .field("standby", &self.standby)
+            .field("interactive", &self.interactive)
             .field("parser", &"...")
             .field("policy", &self.policy)
             .field("state", &"...")
@@ -265,14 +267,22 @@ impl Pollable for OperationPollable {
 
 pub(crate) struct PtyMaster {
     _master: Box<dyn MasterPty>,
+    writer: Box<dyn io::Write + Send>,
     _ctx: PtySnippetContext,
 }
 
 impl PtyMaster {
     fn new(master: Box<dyn MasterPty>, handle: PtySnippetHandle, ctx: PtySnippetContext) -> anyhow::Result<Self> {
         let reader = master.try_clone_reader()?;
+        let writer = master.take_writer()?;
         thread::spawn(|| process_output(reader, handle));
-        Ok(Self { _master: master, _ctx: ctx })
+        Ok(Self { _master: master, writer, _ctx: ctx })
+    }
+
+    fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.writer.write_all(bytes)?;
+        self.writer.flush()?;
+        Ok(())
     }
 }
 
@@ -353,6 +363,7 @@ impl PtySnippetHandle {
             actual_size: expected_size,
             update_size,
             standby: args.standby,
+            interactive: args.interactive,
             state: Default::default(),
             policy,
         };
@@ -369,6 +380,22 @@ impl PtySnippetHandle {
             State::Running { .. } => Some(ProcessStatus::Running),
             State::ProcessTerminated(status) | State::Done(status) => Some(*status),
         }
+    }
+
+    pub(crate) fn interactive(&self) -> bool {
+        self.0.lock().unwrap().interactive
+    }
+
+    pub(crate) fn send_input(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut inner = self.0.lock().unwrap();
+        match &mut inner.state {
+            State::Running { pty, .. } => pty.send_input(bytes),
+            _ => Err(io::Error::new(io::ErrorKind::BrokenPipe, "pty snippet is not running")),
+        }
+    }
+
+    pub(crate) fn is_same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -394,5 +421,30 @@ impl RenderAsync for RunPtySnippetTrigger {
 
     fn start_policy(&self) -> RenderAsyncStartPolicy {
         self.0.0.lock().unwrap().policy
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code::{
+        execute::SnippetExecutor,
+        snippet::{SnippetAttributes, SnippetLanguage},
+    };
+
+    #[test]
+    fn send_input_requires_running_process() {
+        let snippet = Snippet {
+            contents: "echo hi".into(),
+            language: SnippetLanguage::Bash,
+            attributes: SnippetAttributes::default(),
+        };
+        let executor = SnippetExecutor::default();
+        let language_executor =
+            executor.language_executor(&SnippetLanguage::Bash, &Default::default()).expect("failed to create executor");
+        let handle =
+            PtySnippetHandle::new(snippet, language_executor, RenderAsyncStartPolicy::OnDemand, Default::default());
+        let error = handle.send_input(b"echo hi\r").expect_err("expected not-running pty to fail");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 }

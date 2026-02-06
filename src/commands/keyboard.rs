@@ -9,6 +9,12 @@ pub struct KeyboardListener {
     events: Vec<KeyEvent>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum KeyboardEvent {
+    Key(KeyEvent),
+    Resize,
+}
+
 impl KeyboardListener {
     pub fn new(bindings: CommandKeyBindings) -> Self {
         Self { bindings, events: Vec::new() }
@@ -17,6 +23,10 @@ impl KeyboardListener {
     /// Polls for the next input command coming from the keyboard.
     pub(crate) fn poll_next_command(&mut self, timeout: Duration) -> io::Result<Option<Command>> {
         if poll(timeout)? { self.next_command() } else { Ok(None) }
+    }
+
+    pub(crate) fn poll_next_event(&mut self, timeout: Duration) -> io::Result<Option<KeyboardEvent>> {
+        if poll(timeout)? { self.next_event() } else { Ok(None) }
     }
 
     /// Blocks waiting for the next command.
@@ -34,6 +44,20 @@ impl KeyboardListener {
         };
         self.events = events;
         Ok(command)
+    }
+
+    pub(crate) fn next_event(&mut self) -> io::Result<Option<KeyboardEvent>> {
+        // Command matching buffers partial events; clear it when in raw event mode.
+        self.events.clear();
+        let event = loop {
+            match read()? {
+                Event::Key(event) if event.kind == KeyEventKind::Release => continue,
+                Event::Key(event) => break Some(KeyboardEvent::Key(event)),
+                Event::Resize(..) => break Some(KeyboardEvent::Resize),
+                _ => break None,
+            }
+        };
+        Ok(event)
     }
 
     fn match_events(&self, events: Vec<KeyEvent>) -> (Option<Command>, Vec<KeyEvent>) {
