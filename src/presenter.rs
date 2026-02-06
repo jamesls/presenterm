@@ -75,6 +75,7 @@ pub struct Presenter<'a> {
     speaker_notes_event_publisher: Option<SpeakerNotesEventPublisher>,
     poller: Poller,
     input_mode: PresenterInputMode,
+    pty_input_suppressed: Option<PtyInputSuppression>,
 }
 
 impl<'a> Presenter<'a> {
@@ -106,6 +107,7 @@ impl<'a> Presenter<'a> {
             speaker_notes_event_publisher,
             poller: Poller::launch(),
             input_mode: PresenterInputMode::Normal,
+            pty_input_suppressed: None,
         }
     }
 
@@ -152,11 +154,13 @@ impl<'a> Presenter<'a> {
                     }
                     CommandSideEffect::Suspend => {
                         self.input_mode = PresenterInputMode::Normal;
+                        self.pty_input_suppressed = None;
                         self.suspend(&mut drawer);
                         break;
                     }
                     CommandSideEffect::Reload => {
                         self.input_mode = PresenterInputMode::Normal;
+                        self.pty_input_suppressed = None;
                         self.try_reload(path, false)?;
                         break;
                     }
@@ -288,7 +292,9 @@ impl<'a> Presenter<'a> {
                 };
                 let handle = handle.clone();
                 if is_release_pty_key(&event) {
+                    let slide_index = self.state.presentation().current_slide_index();
                     self.input_mode = PresenterInputMode::Normal;
+                    self.pty_input_suppressed = Some(PtyInputSuppression { slide_index, handle });
                     return CommandSideEffect::Redraw;
                 }
                 let Some(bytes) = encode_key_event(event) else {
@@ -304,13 +310,20 @@ impl<'a> Presenter<'a> {
     }
 
     fn sync_pty_input_mode(&mut self) {
-        let current_slide = match &self.state {
-            PresenterState::Presenting(presentation) => presentation.current_slide(),
+        let (current_slide_index, current_slide) = match &self.state {
+            PresenterState::Presenting(presentation) => {
+                (presentation.current_slide_index(), presentation.current_slide())
+            }
             _ => {
                 self.input_mode = PresenterInputMode::Normal;
+                self.pty_input_suppressed = None;
                 return;
             }
         };
+        if self.pty_input_suppressed.as_ref().is_some_and(|suppression| suppression.slide_index != current_slide_index)
+        {
+            self.pty_input_suppressed = None;
+        }
         let running_handles: Vec<_> = current_slide
             .visible_interactive_pty_handles()
             .into_iter()
@@ -318,11 +331,24 @@ impl<'a> Presenter<'a> {
             .collect();
 
         match running_handles.as_slice() {
-            [handle] => match &self.input_mode {
-                PresenterInputMode::PtyInput { handle: current } if current.is_same_instance(handle) => (),
-                _ => self.input_mode = PresenterInputMode::PtyInput { handle: handle.clone() },
-            },
-            _ => self.input_mode = PresenterInputMode::Normal,
+            [handle] => {
+                let is_suppressed = self.pty_input_suppressed.as_ref().is_some_and(|suppression| {
+                    suppression.slide_index == current_slide_index && suppression.handle.is_same_instance(handle)
+                });
+                if is_suppressed {
+                    self.input_mode = PresenterInputMode::Normal;
+                } else {
+                    self.pty_input_suppressed = None;
+                    match &self.input_mode {
+                        PresenterInputMode::PtyInput { handle: current } if current.is_same_instance(handle) => (),
+                        _ => self.input_mode = PresenterInputMode::PtyInput { handle: handle.clone() },
+                    }
+                }
+            }
+            _ => {
+                self.input_mode = PresenterInputMode::Normal;
+                self.pty_input_suppressed = None;
+            }
         }
     }
 
@@ -691,12 +717,20 @@ impl<'a> Presenter<'a> {
 }
 
 fn is_release_pty_key(event: &KeyEvent) -> bool {
-    event.modifiers.contains(KeyModifiers::CONTROL) && matches!(event.code, KeyCode::Char('g' | 'G'))
+    let emits_ctrl_g =
+        event.modifiers.contains(KeyModifiers::CONTROL) && matches!(event.code, KeyCode::Char('g' | 'G'));
+    let emits_bell = matches!(event.code, KeyCode::Char('\u{7}'));
+    emits_ctrl_g || emits_bell
 }
 
 enum PresenterInputMode {
     Normal,
     PtyInput { handle: PtySnippetHandle },
+}
+
+struct PtyInputSuppression {
+    slide_index: usize,
+    handle: PtySnippetHandle,
 }
 
 enum CommandSideEffect {
