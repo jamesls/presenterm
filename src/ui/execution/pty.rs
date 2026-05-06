@@ -440,8 +440,9 @@ mod tests {
             attributes: SnippetAttributes::default(),
         };
         let executor = SnippetExecutor::default();
-        let language_executor =
-            executor.language_executor(&SnippetLanguage::Bash, &Default::default()).expect("failed to create executor");
+        let language_executor = executor
+            .language_executor(&SnippetLanguage::Bash, &Default::default(), Default::default())
+            .expect("failed to create executor");
         let handle =
             PtySnippetHandle::new(snippet, language_executor, RenderAsyncStartPolicy::OnDemand, Default::default());
         let error = handle.send_input(b"echo hi\r").expect_err("expected not-running pty to fail");

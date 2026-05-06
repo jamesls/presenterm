@@ -1,228 +1,169 @@
 ---
-title: Introducing _presenterm_
-author: Matias
+title: Interactive PTY snippets
+author: presenterm
 ---
 
-Customizability
----
+Interactive PTY snippets
+===
 
-_presenterm_ allows configuring almost anything about your presentation:
+This deck shows the PTY execution modes added for live terminal demos.
 
-* The colors used.
-* Layouts.
-* Footers, including images in the footer.
+Run it with snippet execution enabled:
 
-<!-- pause -->
-
-This is an example on how to configure a footer:
-
-```yaml
-footer:
-  style: template
-  left:
-    image: doge.png
-  center: '<span class="noice">Colored</span> _footer_'
-  right: "{current_slide} / {total_slides}"
-  height: 5
-
-palette:
-  classes:
-    noice:
-      foreground: red
+```bash
+cargo run -- -x examples/pty.md
 ```
+
+Useful keys:
+
+* `<c-e>` starts executable snippets on the current slide.
+* `<c-g>` releases keyboard focus from an interactive PTY.
+* `q` exits the presentation after focus has been released.
 
 <!-- end_slide -->
 
-Snippet execution
----
+PTY option map
+===
 
-Code snippets can be executed on demand:
+PTY snippets use the `+pty` attribute.
 
-* For 20+ languages, including compiled ones.
-* Display their output in real time.
-* Comment out unimportant lines to hide them.
+| Attribute | Behavior |
+| --- | --- |
+| `+pty` | Run inside a pseudo terminal. Presenter keys still control slides. |
+| `+pty:interactive` | Forward typed keys to the running PTY. |
+| `+pty:standby` | Reserve the PTY output area before the process starts. |
+| `+pty:80:24` | Request an initial PTY size. |
+| `+pty:interactive:standby:80:24` | Combine flags and dimensions. |
+
+Flags are colon-delimited and can appear before the numeric size pair.
+
+<!-- end_slide -->
+
+Plain PTY
+===
+
+Use plain `+pty` for programs that need terminal rendering but do not need live input.
+
+```bash +pty
+printf '\033[2J\033[H'
+printf '\033[1;36mplain PTY output\033[0m\n\n'
+for i in 1 2 3 4; do
+  printf 'frame %s/4\r' "$i"
+  sleep 0.25
+done
+printf '\n\nThis process is done, so keys still control presenterm.\n'
+```
+
+Press `<c-e>` to run it.
+
+<!-- end_slide -->
+
+Interactive shell
+===
+
+`+pty:interactive` turns a running PTY into a live demo surface.
 
 ```bash +pty:interactive
-bash --login
+export PS1='presenterm$ '
+exec bash --noprofile --norc -i
 ```
+
+Try:
+
+```text
+echo hello from the slide
+pwd
+printf '\e[32mcolor works\e[0m\n'
+```
+
+Press `<c-g>` to give keyboard control back to presenterm.
 
 <!-- end_slide -->
 
+Standby Placeholder
+===
 
+`standby` keeps the PTY area visible before execution, which avoids a layout jump.
 
-Headers
----
-
-Markdown headers can be used to set slide titles like:
-
-```markdown
-Headers
--------
+```bash +pty:standby:interactive
+export PS1='standby$ '
+exec bash --noprofile --norc -i
 ```
 
-# Headers
+Before pressing `<c-e>`, the reserved PTY area is already part of the slide.
 
-Each header type can be styled differently.
-
-## Subheaders
-
-### And more
+After pressing `<c-e>`, typing goes to the shell until `<c-g>`.
 
 <!-- end_slide -->
 
-Code highlighting
----
+Sized PTY
+===
 
-Highlight code in 50+ programming languages:
+Add `<columns>:<rows>` when a demo should start with a predictable terminal size.
 
-```rust
-// Rust
-fn greet() -> &'static str {
-    "hi mom"
-}
+```bash +pty:interactive:60:10
+export PS1='60x10$ '
+printf 'requested PTY size: 60 columns by 10 rows\n'
+printf 'run: stty size\n'
+exec bash --noprofile --norc -i
 ```
 
-```python
-# Python
-def greet() -> str:
-    return "hi mom"
-```
-
-<!-- pause -->
-
--------
-
-Code snippets can have different styles including no background:
-
-```cpp +no_background +line_numbers
-// C++
-string greet() {
-    return "hi mom";
-}
-```
+The rendered area may still expand to fit the slide, but the child process starts with the requested PTY size.
 
 <!-- end_slide -->
 
-Dynamic code highlighting
----
+Combined Flags
+===
 
-Dynamically highlight different subsets of lines:
+Flags can be combined with the size pair.
 
-```rust {1-4|6-10|all} +line_numbers
-#[derive(Clone, Debug)]
-struct Person {
-    name: String,
-}
-
-impl Person {
-    fn say_hello(&self) {
-        println!("hello, I'm {}", self.name)
-    }
-}
+```bash +pty:standby:interactive:70:12
+export PS1='combined$ '
+printf 'standby + interactive + 70:12\n'
+printf 'try arrow keys, tab completion, ctrl-c, and alt keys here\n'
+exec bash --noprofile --norc -i
 ```
 
-<!-- end_slide -->
+Equivalent accepted order:
 
-
-Images
----
-
-Images and animated gifs are supported in terminals such as:
-
-* kitty
-* iterm2
-* wezterm
-* ghostty
-* foot
-* Any sixel enabled terminal
-
-<!-- column_layout: [1, 3, 1] -->
-
-<!-- column: 1 -->
-
-![](doge.png)
-
-_Picture by Alexis Bailey / CC BY-NC 4.0_
+~~~markdown
+```bash +pty:interactive:standby:70:12
+```
+~~~
 
 <!-- end_slide -->
 
-Column layouts
----
+Focus Rule
+===
 
-<!-- column_layout: [7, 3] -->
+Interactive focus is automatic only when exactly one visible interactive PTY is running.
 
-<!-- column: 0 -->
-
-Use column layouts to structure your presentation:
-
-* Define the number of columns.
-* Adjust column widths as needed.
-* Write content into every column.
-
-```rust
-fn potato() -> u32 {
-    42
-}
+```bash +pty:interactive:40:6
+export PS1='one$ '
+exec bash --noprofile --norc -i
 ```
 
-<!-- column: 1 -->
-
-![](doge.png)
-
-<!-- reset_layout -->
-
----
-
-Layouts can be reset at any time.
-
-```python
-print("Hello world!")
+```bash +pty:interactive:40:6
+export PS1='two$ '
+exec bash --noprofile --norc -i
 ```
 
-<!-- end_slide -->
-
-Text formatting
----
-
-Text formatting works including:
-
-* **Bold text**.
-* _Italics_.
-* **_Bold and italic_**.
-* ~Strikethrough~.
-* `Inline code`.
-* Links [](https://example.com/)
-* <span style="color: red">Colored</span> text.
-* <span style="color: blue; background-color: black">Background color</span> can be changed too.
+If both PTYs are running, presenterm keeps keyboard focus so navigation remains unambiguous.
 
 <!-- end_slide -->
 
-More markdown
----
+Manual Test Checklist
+===
 
-Other markdown elements supported are:
-
-# Block quotes
-
-> Lorem ipsum dolor sit amet. Eos laudantium animi ut ipsam beataeet
-> et exercitationem deleniti et quia maiores a cumque enim et
-> aspernatur nesciunt sed adipisci quis.
-
-# Alerts
-
-> [!caution]
-> Github style alerts
-
-# Tables
-
-| Name   | Taste  |
-| ------ | ------ |
-| Potato | Great  |
-| Carrot | Yuck   |
+1. Start this deck with `cargo run -- -x examples/pty.md`.
+2. On each PTY slide, press `<c-e>` and confirm the process appears.
+3. In interactive PTY slides, type commands and confirm they reach the shell.
+4. Confirm arrows, tab, enter, backspace, `<c-c>`, and colored output work.
+5. Press `<c-g>` and confirm slide navigation works again.
+6. Confirm `standby` slides reserve space before execution.
+7. Confirm sized PTYs report the expected size with `stty size`.
 
 <!-- end_slide -->
-
-<!-- jump_to_middle -->
 
 The end
----
+===

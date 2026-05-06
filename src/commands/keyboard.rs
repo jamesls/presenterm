@@ -49,15 +49,16 @@ impl KeyboardListener {
     pub(crate) fn next_event(&mut self) -> io::Result<Option<KeyboardEvent>> {
         // Command matching buffers partial events; clear it when in raw event mode.
         self.events.clear();
-        let event = loop {
-            match read()? {
-                Event::Key(event) if event.kind == KeyEventKind::Release => continue,
-                Event::Key(event) => break Some(KeyboardEvent::Key(event)),
-                Event::Resize(..) => break Some(KeyboardEvent::Resize),
-                _ => break None,
-            }
-        };
-        Ok(event)
+        Ok(Self::event_from_crossterm(read()?))
+    }
+
+    fn event_from_crossterm(event: Event) -> Option<KeyboardEvent> {
+        match event {
+            Event::Key(event) if event.kind == KeyEventKind::Release => None,
+            Event::Key(event) => Some(KeyboardEvent::Key(event)),
+            Event::Resize(..) => Some(KeyboardEvent::Resize),
+            _ => None,
+        }
     }
 
     fn match_events(&self, events: Vec<KeyEvent>) -> (Option<Command>, Vec<KeyEvent>) {
@@ -481,6 +482,8 @@ mod test {
 
     trait KeyEventExt {
         fn with_control(self) -> Self;
+
+        fn with_kind(self, kind: KeyEventKind) -> Self;
     }
 
     impl KeyEventExt for KeyEvent {
@@ -488,6 +491,18 @@ mod test {
             self.modifiers = KeyModifiers::CONTROL;
             self
         }
+
+        fn with_kind(mut self, kind: KeyEventKind) -> Self {
+            self.kind = kind;
+            self
+        }
+    }
+
+    #[test]
+    fn release_events_do_not_wait_for_more_raw_input() {
+        let event = Event::Key('x'.into_event().with_kind(KeyEventKind::Release));
+        let result = KeyboardListener::event_from_crossterm(event);
+        assert_eq!(result, None);
     }
 
     #[rstest]
