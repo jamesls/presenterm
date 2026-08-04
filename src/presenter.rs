@@ -285,7 +285,7 @@ impl<'a> Presenter<'a> {
 
     fn apply_keyboard_event(&mut self, event: KeyboardEvent) -> CommandSideEffect {
         match event {
-            KeyboardEvent::Resize => CommandSideEffect::Redraw,
+            KeyboardEvent::Resize => self.apply_command(Command::Redraw),
             KeyboardEvent::Key(event) => {
                 let PresenterInputMode::PtyInput { handle } = &self.input_mode else {
                     return CommandSideEffect::None;
