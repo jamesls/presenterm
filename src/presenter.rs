@@ -324,11 +324,16 @@ impl<'a> Presenter<'a> {
         {
             self.pty_input_suppressed = None;
         }
-        let running_handles: Vec<_> = current_slide
-            .visible_interactive_pty_handles()
-            .into_iter()
-            .filter(|handle| matches!(handle.process_status(), Some(ProcessStatus::Running)))
-            .collect();
+        // The same handle can be registered more than once if a single snippet's output is
+        // rendered multiple times on one slide, so dedup by instance.
+        let mut running_handles: Vec<PtySnippetHandle> = Vec::new();
+        for handle in current_slide.visible_interactive_pty_handles() {
+            if matches!(handle.process_status(), Some(ProcessStatus::Running))
+                && !running_handles.iter().any(|existing| existing.is_same_instance(&handle))
+            {
+                running_handles.push(handle);
+            }
+        }
 
         match running_handles.as_slice() {
             [handle] => {
