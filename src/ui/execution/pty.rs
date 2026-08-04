@@ -19,13 +19,14 @@ use crate::{
 use portable_pty::{MasterPty, PtySize, native_pty_system};
 use std::{
     fmt, io, iter, mem,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread,
 };
 use unicode_width::UnicodeWidthStr;
 
 const DEFAULT_COLUMNS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
+const PTY_INPUT_QUEUE_MESSAGES: usize = 1024;
 
 #[derive(Default, Debug)]
 enum State {
@@ -267,7 +268,7 @@ impl Pollable for OperationPollable {
 
 pub(crate) struct PtyMaster {
     _master: Box<dyn MasterPty>,
-    writer: Box<dyn io::Write + Send>,
+    input_sender: mpsc::SyncSender<Vec<u8>>,
     _ctx: PtySnippetContext,
 }
 
@@ -276,19 +277,40 @@ impl PtyMaster {
         let reader = master.try_clone_reader()?;
         let writer = master.take_writer()?;
         thread::spawn(|| process_output(reader, handle));
-        Ok(Self { _master: master, writer, _ctx: ctx })
+        // Writing to the pty can block if the child stops reading its stdin, and callers invoke
+        // `send_input` while holding the `Inner` lock that the output thread also needs, so queue
+        // input to a dedicated thread rather than writing here. The queue is bounded so a child
+        // that stops reading caps queued input at the channel capacity instead of growing without
+        // limit.
+        let (input_sender, input_receiver) = mpsc::sync_channel(PTY_INPUT_QUEUE_MESSAGES);
+        thread::spawn(move || process_input(writer, input_receiver));
+        Ok(Self { _master: master, input_sender, _ctx: ctx })
     }
 
-    fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.writer.write_all(bytes)?;
-        self.writer.flush()?;
-        Ok(())
+    fn send_input(&self, bytes: &[u8]) -> io::Result<()> {
+        // Dropping input when the queue is full matches a terminal whose application stopped
+        // draining stdin; erroring instead would kick the presenter out of PTY focus on what may
+        // be a transient stall.
+        match self.input_sender.try_send(bytes.to_vec()) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "pty input channel is closed"))
+            }
+        }
     }
 }
 
 impl fmt::Debug for PtyMaster {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PtyMaster").field("master", &"...").finish()
+    }
+}
+
+fn process_input(mut writer: Box<dyn io::Write + Send>, receiver: mpsc::Receiver<Vec<u8>>) {
+    while let Ok(bytes) = receiver.recv() {
+        if writer.write_all(&bytes).is_err() || writer.flush().is_err() {
+            break;
+        }
     }
 }
 
