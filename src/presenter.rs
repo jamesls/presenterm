@@ -35,15 +35,16 @@ use crate::{
         collapse_horizontal::CollapseHorizontalAnimation, fade::FadeAnimation,
         slide_horizontal::SlideHorizontalAnimation,
     },
-    ui::execution::pty::PtySnippetHandle,
+    ui::execution::pty::{PtyFocusIndicator, PtyFocusIndicatorState, PtySnippetHandle},
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyEvent;
 use std::{
     fmt::Display,
     io::{self},
-    mem,
+    iter, mem,
     ops::Deref,
     path::Path,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -126,14 +127,16 @@ impl<'a> Presenter<'a> {
         let mut drawer = TerminalDrawer::new(self.image_printer.clone(), drawer_options)?;
         loop {
             // Poll async renders once before we draw just in case.
+            self.sync_pty_input_mode();
             self.render(&mut drawer)?;
 
             loop {
-                if self.process_poller_effects()? {
+                let needs_render = self.process_poller_effects()?;
+                self.sync_pty_input_mode();
+                if needs_render {
                     self.render(&mut drawer)?;
                 }
 
-                self.sync_pty_input_mode();
                 let command_effect = match self.listener.try_next_input(self.current_input_source())? {
                     Some(event) => self.apply_input_event(event),
                     None => match self.resources.resources_modified() {
@@ -249,9 +252,17 @@ impl<'a> Presenter<'a> {
     }
 
     fn render(&mut self, drawer: &mut TerminalDrawer) -> RenderResult {
+        let pty_focus_indicator = self.pty_focus_indicator_operation();
         let result = match &self.state {
             PresenterState::Presenting(presentation) => {
-                drawer.render_operations(presentation.current_slide().iter_visible_operations())
+                drawer.render_operations(presentation.current_slide().iter_visible_operations())?;
+                match &pty_focus_indicator {
+                    // Render this in a separate pass so it's positioned against the full screen
+                    // rather than whatever margin/layout rect the slide's operations left behind
+                    // (e.g. a `no_footer` slide never pops the slide margin or exits its layout).
+                    Some(operation) => drawer.render_operations(iter::once(operation)),
+                    None => Ok(()),
+                }
             }
             PresenterState::SlideIndex(presentation) => {
                 drawer.render_operations(presentation.current_slide().iter_visible_operations())?;
@@ -287,16 +298,13 @@ impl<'a> Presenter<'a> {
         match event {
             KeyboardEvent::Resize => self.apply_command(Command::Redraw),
             KeyboardEvent::Key(event) => {
+                if self.is_pty_focus_key(&event) {
+                    return self.toggle_pty_focus();
+                }
                 let PresenterInputMode::PtyInput { handle } = &self.input_mode else {
                     return CommandSideEffect::None;
                 };
                 let handle = handle.clone();
-                if is_release_pty_key(&event) {
-                    let slide_index = self.state.presentation().current_slide_index();
-                    self.input_mode = PresenterInputMode::Normal;
-                    self.pty_input_suppressed = Some(PtyInputSuppression { slide_index, handle });
-                    return CommandSideEffect::Redraw;
-                }
                 let Some(bytes) = encode_key_event(event) else {
                     return CommandSideEffect::None;
                 };
@@ -309,50 +317,80 @@ impl<'a> Presenter<'a> {
         }
     }
 
+    fn is_pty_focus_key(&self, event: &KeyEvent) -> bool {
+        self.options.bindings.toggle_pty_focus.iter().any(|binding| binding.matches_event(event))
+    }
+
+    fn toggle_pty_focus(&mut self) -> CommandSideEffect {
+        if let PresenterInputMode::PtyInput { handle } = &self.input_mode {
+            let slide_index = self.state.presentation().current_slide_index();
+            let handle = handle.clone();
+            self.input_mode = PresenterInputMode::Normal;
+            self.pty_input_suppressed = Some(PtyInputSuppression { slide_index, handle });
+            return CommandSideEffect::Redraw;
+        }
+
+        let Some((_, handle)) = self.current_pty_focus_target() else {
+            return CommandSideEffect::None;
+        };
+        self.pty_input_suppressed = None;
+        self.input_mode = PresenterInputMode::PtyInput { handle };
+        CommandSideEffect::Redraw
+    }
+
+    fn current_pty_focus_target(&self) -> Option<(usize, PtySnippetHandle)> {
+        let presentation = match &self.state {
+            PresenterState::Presenting(presentation) => presentation,
+            _ => return None,
+        };
+        let slide_index = presentation.current_slide_index();
+        let mut target: Option<PtySnippetHandle> = None;
+        for handle in presentation.current_slide().visible_interactive_pty_handles() {
+            if !matches!(handle.process_status(), Some(ProcessStatus::Running)) {
+                continue;
+            }
+            match &target {
+                Some(current) if current.is_same_instance(&handle) => (),
+                Some(_) => return None,
+                None => target = Some(handle),
+            }
+        }
+        target.map(|handle| (slide_index, handle))
+    }
+
+    fn pty_focus_indicator_operation(&self) -> Option<RenderOperation> {
+        let (_, handle) = self.current_pty_focus_target()?;
+        let state = match &self.input_mode {
+            PresenterInputMode::PtyInput { handle: focused } if focused.is_same_instance(&handle) => {
+                PtyFocusIndicatorState::Focused
+            }
+            _ => PtyFocusIndicatorState::Unfocused,
+        };
+        let key_binding = self.options.bindings.toggle_pty_focus.first()?.to_string();
+        let indicator = PtyFocusIndicator::new(state, key_binding);
+        Some(RenderOperation::RenderDynamicTopLevel(Rc::new(indicator)))
+    }
+
     fn sync_pty_input_mode(&mut self) {
-        let (current_slide_index, current_slide) = match &self.state {
-            PresenterState::Presenting(presentation) => {
-                (presentation.current_slide_index(), presentation.current_slide())
-            }
-            _ => {
-                self.input_mode = PresenterInputMode::Normal;
-                self.pty_input_suppressed = None;
-                return;
-            }
+        let Some((current_slide_index, handle)) = self.current_pty_focus_target() else {
+            self.input_mode = PresenterInputMode::Normal;
+            self.pty_input_suppressed = None;
+            return;
         };
         if self.pty_input_suppressed.as_ref().is_some_and(|suppression| suppression.slide_index != current_slide_index)
         {
             self.pty_input_suppressed = None;
         }
-        // The same handle can be registered more than once if a single snippet's output is
-        // rendered multiple times on one slide, so dedup by instance.
-        let mut running_handles: Vec<PtySnippetHandle> = Vec::new();
-        for handle in current_slide.visible_interactive_pty_handles() {
-            if matches!(handle.process_status(), Some(ProcessStatus::Running))
-                && !running_handles.iter().any(|existing| existing.is_same_instance(&handle))
-            {
-                running_handles.push(handle);
-            }
-        }
-
-        match running_handles.as_slice() {
-            [handle] => {
-                let is_suppressed = self.pty_input_suppressed.as_ref().is_some_and(|suppression| {
-                    suppression.slide_index == current_slide_index && suppression.handle.is_same_instance(handle)
-                });
-                if is_suppressed {
-                    self.input_mode = PresenterInputMode::Normal;
-                } else {
-                    self.pty_input_suppressed = None;
-                    match &self.input_mode {
-                        PresenterInputMode::PtyInput { handle: current } if current.is_same_instance(handle) => (),
-                        _ => self.input_mode = PresenterInputMode::PtyInput { handle: handle.clone() },
-                    }
-                }
-            }
-            _ => {
-                self.input_mode = PresenterInputMode::Normal;
-                self.pty_input_suppressed = None;
+        let is_suppressed = self.pty_input_suppressed.as_ref().is_some_and(|suppression| {
+            suppression.slide_index == current_slide_index && suppression.handle.is_same_instance(&handle)
+        });
+        if is_suppressed {
+            self.input_mode = PresenterInputMode::Normal;
+        } else {
+            self.pty_input_suppressed = None;
+            match &self.input_mode {
+                PresenterInputMode::PtyInput { handle: current } if current.is_same_instance(&handle) => (),
+                _ => self.input_mode = PresenterInputMode::PtyInput { handle },
             }
         }
     }
@@ -373,6 +411,7 @@ impl<'a> Presenter<'a> {
                 self.options.builder_options.layout_grid = !self.options.builder_options.layout_grid;
                 return CommandSideEffect::Reload;
             }
+            Command::TogglePtyFocus => return self.toggle_pty_focus(),
             Command::Exit => return CommandSideEffect::Exit,
             Command::Suspend => return CommandSideEffect::Suspend,
             _ => (),
@@ -459,7 +498,8 @@ impl<'a> Presenter<'a> {
             | Command::Exit
             | Command::Suspend
             | Command::Redraw
-            | Command::ToggleLayoutGrid => {
+            | Command::ToggleLayoutGrid
+            | Command::TogglePtyFocus => {
                 panic!("unreachable commands")
             }
         };
@@ -719,13 +759,6 @@ impl<'a> Presenter<'a> {
             }
         }
     }
-}
-
-fn is_release_pty_key(event: &KeyEvent) -> bool {
-    let emits_ctrl_g =
-        event.modifiers.contains(KeyModifiers::CONTROL) && matches!(event.code, KeyCode::Char('g' | 'G'));
-    let emits_bell = matches!(event.code, KeyCode::Char('\u{7}'));
-    emits_ctrl_g || emits_bell
 }
 
 enum PresenterInputMode {

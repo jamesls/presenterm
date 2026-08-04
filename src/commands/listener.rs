@@ -96,6 +96,9 @@ pub(crate) enum Command {
     /// Render any async render operations in the current slide.
     RenderAsyncOperations,
 
+    /// Toggle keyboard focus for the current interactive PTY.
+    TogglePtyFocus,
+
     /// Exit the presentation.
     Exit,
 

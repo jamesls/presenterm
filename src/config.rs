@@ -508,6 +508,12 @@ pub struct KeyBindingsConfig {
     #[serde(default = "default_execute_code_bindings")]
     pub(crate) execute_code: Vec<KeyBinding>,
 
+    /// The key bindings to toggle keyboard focus for an interactive PTY.
+    ///
+    /// Each binding must contain exactly one key.
+    #[serde(default = "default_toggle_pty_focus_bindings")]
+    pub(crate) toggle_pty_focus: Vec<KeyBinding>,
+
     /// The key binding to reload the presentation.
     #[serde(default = "default_reload_bindings")]
     pub(crate) reload: Vec<KeyBinding>,
@@ -552,6 +558,7 @@ impl Default for KeyBindingsConfig {
             last_slide: default_last_slide_bindings(),
             go_to_slide: default_go_to_slide_bindings(),
             execute_code: default_execute_code_bindings(),
+            toggle_pty_focus: default_toggle_pty_focus_bindings(),
             reload: default_reload_bindings(),
             toggle_slide_index: default_toggle_index_bindings(),
             toggle_bindings: default_toggle_bindings_modal_bindings(),
@@ -747,6 +754,10 @@ fn default_go_to_slide_bindings() -> Vec<KeyBinding> {
 
 fn default_execute_code_bindings() -> Vec<KeyBinding> {
     make_keybindings(["<c-e>"])
+}
+
+fn default_toggle_pty_focus_bindings() -> Vec<KeyBinding> {
+    make_keybindings(["<c-g>"])
 }
 
 fn default_reload_bindings() -> Vec<KeyBinding> {

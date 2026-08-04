@@ -87,10 +87,24 @@ and `htop` which move the cursor around, clear the screen, etc, and have them be
 
 [![asciicast](https://asciinema.org/a/PWdPtehxI6xwM7Yt.svg)](https://asciinema.org/a/PWdPtehxI6xwM7Yt)
 
-Note that this can be used with snippets in any language, not necessarily only shell scripts. 
+Note that this can be used with snippets in any language, not necessarily only shell scripts.
 
-> [!note]
-> Support for sending keyboard input into running scripts is planned but not currently supported.
+### Interactive mode
+
+Add the `interactive` flag to forward keyboard input to a running PTY:
+
+````markdown
+```bash +pty:interactive
+exec bash --noprofile --norc -i
+```
+````
+
+When exactly one visible interactive PTY is running, it automatically receives keyboard focus. An on-screen indicator
+shows whether the PTY is focused. Press `<c-g>` to release focus and use presentation commands, then press `<c-g>`
+again to return focus to the PTY. The focus binding can be changed with the
+[`toggle_pty_focus`](../../configuration/settings.md#key-bindings) configuration option.
+
+When multiple interactive PTYs are running on the same slide, none receives keyboard focus automatically.
 
 ### Specifying PTY size
 
@@ -99,8 +113,9 @@ The size of the PTY used to execute the code will be expanded to fit the screen.
 
 ### Standby mode
 
-A `+pty:standby` block indicates the area of the slide the PTY will be rendered on should always be visible, even before 
-the code is executed. Note that if you're also configuring the PTY size, the syntax is `+pty:standby:<columns>:<rows>` 
+A `+pty:standby` block indicates the area of the slide the PTY will be rendered on should always be visible, even before
+the code is executed. The `standby` and `interactive` flags can be combined with an explicit size in any order, such as
+`+pty:standby:interactive:<columns>:<rows>`.
 
 [![asciicast](https://asciinema.org/a/IrclITxMSkBZPPH3.svg)](https://asciinema.org/a/IrclITxMSkBZPPH3)
 
@@ -226,4 +241,3 @@ block is transformed into an image, allowing you to define formulas as text in y
 using the `+render` attribute on a code block.
 
 See the [LaTeX and typst](latex.md), [mermaid](mermaid.md), and [d2](d2.md) docs for more information.
-

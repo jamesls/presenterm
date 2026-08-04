@@ -112,6 +112,7 @@ impl CommandKeyBindings {
                 }
             }
             RenderAsyncOperations => Command::RenderAsyncOperations,
+            TogglePtyFocus => Command::TogglePtyFocus,
             Exit => Command::Exit,
             Suspend => Command::Suspend,
             Reload => Command::Reload,
@@ -151,6 +152,12 @@ impl TryFrom<KeyBindingsConfig> for CommandKeyBindings {
         if !config.go_to_slide.iter().all(|k| k.expects_number()) {
             return Err(KeyBindingsValidationError::Invalid("go_to_slide", "<number> matcher required"));
         }
+        if config.toggle_pty_focus.is_empty() {
+            return Err(KeyBindingsValidationError::Invalid("toggle_pty_focus", "at least one binding required"));
+        }
+        if !config.toggle_pty_focus.iter().all(KeyBinding::is_single_key) {
+            return Err(KeyBindingsValidationError::Invalid("toggle_pty_focus", "single key binding required"));
+        }
         let KeyBindingsConfig {
             next,
             next_fast,
@@ -160,6 +167,7 @@ impl TryFrom<KeyBindingsConfig> for CommandKeyBindings {
             last_slide,
             go_to_slide,
             execute_code,
+            toggle_pty_focus,
             reload,
             toggle_slide_index,
             toggle_bindings,
@@ -184,6 +192,7 @@ impl TryFrom<KeyBindingsConfig> for CommandKeyBindings {
             .chain(zip(CommandDiscriminants::ToggleKeyBindingsConfig, toggle_bindings))
             .chain(zip(CommandDiscriminants::ToggleLayoutGrid, toggle_layout_grid))
             .chain(zip(CommandDiscriminants::RenderAsyncOperations, execute_code))
+            .chain(zip(CommandDiscriminants::TogglePtyFocus, toggle_pty_focus))
             .chain(zip(CommandDiscriminants::CloseModal, close_modal))
             .chain(zip(CommandDiscriminants::SkipPauses, skip_pauses))
             .collect();
@@ -237,6 +246,14 @@ impl KeyBinding {
 
     fn expects_number(&self) -> bool {
         self.0.iter().any(|m| matches!(m, KeyMatcher::Number))
+    }
+
+    fn is_single_key(&self) -> bool {
+        matches!(self.0.as_slice(), [KeyMatcher::Key(_)])
+    }
+
+    pub(crate) fn matches_event(&self, event: &KeyEvent) -> bool {
+        matches!(self.match_events(std::slice::from_ref(event)), BindingMatch::Full(_))
     }
 }
 
@@ -301,8 +318,7 @@ impl KeyMatcher {
 
     fn try_match_key<'a>(combo: &KeyCombination, events: &'a [KeyEvent]) -> Option<(MatchContext, &'a [KeyEvent])> {
         let event = events.first()?;
-        let is_control = event.modifiers == KeyModifiers::CONTROL;
-        if combo.key == event.code && combo.control == is_control {
+        if combo.matches_event(event) {
             let rest = &events[1..];
             Some((MatchContext::None, rest))
         } else {
@@ -436,6 +452,20 @@ struct KeyCombination {
 }
 
 impl KeyCombination {
+    fn matches_event(&self, event: &KeyEvent) -> bool {
+        let is_control = event.modifiers == KeyModifiers::CONTROL;
+        if self.key == event.code && self.control == is_control {
+            return true;
+        }
+        if !self.control || !(event.modifiers.is_empty() || is_control) {
+            return false;
+        }
+        let (KeyCode::Char(expected), KeyCode::Char(actual)) = (self.key, event.code) else {
+            return false;
+        };
+        control_character(expected) == Some(actual)
+    }
+
     #[cfg(test)]
     fn char(c: char) -> Self {
         Self { key: KeyCode::Char(c), control: false }
@@ -445,6 +475,22 @@ impl KeyCombination {
     fn control_char(c: char) -> Self {
         Self { key: KeyCode::Char(c), control: true }
     }
+}
+
+fn control_character(c: char) -> Option<char> {
+    let byte = match c {
+        'a'..='z' => (c as u8) - b'a' + 1,
+        'A'..='Z' => (c as u8) - b'A' + 1,
+        ' ' | '@' => 0x00,
+        '[' => 0x1b,
+        '\\' => 0x1c,
+        ']' => 0x1d,
+        '^' => 0x1e,
+        '_' => 0x1f,
+        '?' => 0x7f,
+        _ => return None,
+    };
+    Some(char::from(byte))
 }
 
 impl From<KeyCode> for KeyCombination {
@@ -564,6 +610,7 @@ mod test {
     #[case::multi("gg", &['g'.into_event(), 'g'.into_event()])]
     #[case::multi_space(" g", &[' '.into_event(), 'g'.into_event()])]
     #[case::control("<c-w>", &['w'.into_event().with_control()])]
+    #[case::control_character("<c-g>", &[KeyCode::Char('\u{7}').into_event()])]
     #[case::page_up("<PageUp>", &[KeyCode::PageUp.into_event()])]
     #[case::page_down("<PageDown>", &[KeyCode::PageDown.into_event()])]
     #[case::enter("<Enter>", &[KeyCode::Enter.into_event()])]
@@ -573,6 +620,42 @@ mod test {
         let binding = KeyBinding::from_str(pattern).expect("failed to parse");
         let result = binding.match_events(events);
         assert!(matches!(result, BindingMatch::Full(_)), "not full match: {result:?}");
+    }
+
+    #[test]
+    fn pty_focus_binding_emits_command() {
+        let bindings = CommandKeyBindings::try_from(KeyBindingsConfig::default()).expect("invalid default bindings");
+        let event = 'g'.into_event().with_control();
+        let action = bindings.apply(std::slice::from_ref(&event));
+        assert!(matches!(action, InputAction::Emit(Command::TogglePtyFocus)));
+    }
+
+    #[test]
+    fn pty_focus_binding_must_be_present() {
+        let mut config = KeyBindingsConfig::default();
+        config.toggle_pty_focus.clear();
+        let error = match CommandKeyBindings::try_from(config) {
+            Err(error) => error,
+            Ok(_) => panic!("empty PTY focus binding should fail"),
+        };
+        assert!(matches!(
+            error,
+            KeyBindingsValidationError::Invalid("toggle_pty_focus", "at least one binding required")
+        ));
+    }
+
+    #[test]
+    fn pty_focus_binding_must_be_a_single_key() {
+        let mut config = KeyBindingsConfig::default();
+        config.toggle_pty_focus = vec![KeyBinding::from_str("gg").expect("invalid test binding")];
+        let error = match CommandKeyBindings::try_from(config) {
+            Err(error) => error,
+            Ok(_) => panic!("multi-key PTY focus binding should fail"),
+        };
+        assert!(matches!(
+            error,
+            KeyBindingsValidationError::Invalid("toggle_pty_focus", "single key binding required")
+        ));
     }
 
     #[rstest]

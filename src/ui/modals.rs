@@ -121,6 +121,7 @@ impl KeyBindingsModalBuilder {
             Self::build_line("Last slide", &config.last_slide),
             Self::build_line("Go to slide", &config.go_to_slide),
             Self::build_line("Execute code", &config.execute_code),
+            Self::build_line("Toggle PTY focus", &config.toggle_pty_focus),
             Self::build_line("Reload", &config.reload),
             Self::build_line("Toggle slide index", &config.toggle_slide_index),
             Self::build_line("Close modal", &config.close_modal),

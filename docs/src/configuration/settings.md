@@ -182,6 +182,10 @@ bindings:
   # the key binding to execute a piece of shell code.
   execute_code: ["<c-e>"]
 
+  # the key binding to toggle keyboard focus for an interactive PTY.
+  # PTY focus bindings must contain exactly one key.
+  toggle_pty_focus: ["<c-g>"]
+
   # the key binding to reload the presentation.
   reload: ["<c-r>"]
 
@@ -396,4 +400,3 @@ export:
       bold: /usr/share/fonts/truetype/tlwg/TlwgMono-Bold.ttf
       bold_italic: /usr/share/fonts/truetype/tlwg/TlwgMono-BoldOblique.ttf
 ```
-

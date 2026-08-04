@@ -433,6 +433,13 @@
             "$ref": "#/definitions/KeyBinding"
           }
         },
+        "toggle_pty_focus": {
+          "description": "The key bindings to toggle keyboard focus for an interactive PTY.\n\nEach binding must contain exactly one key.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/KeyBinding"
+          }
+        },
         "toggle_slide_index": {
           "description": "The key binding to toggle the slide index modal.",
           "type": "array",

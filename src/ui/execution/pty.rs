@@ -5,6 +5,7 @@ use crate::{
     },
     markdown::{
         elements::{Line, Text},
+        text::WeightedLine,
         text_style::{Color, TextStyle},
     },
     render::{
@@ -14,7 +15,7 @@ use crate::{
         },
         properties::WindowSize,
     },
-    theme::{Alignment, PtyOutputBlockStyle},
+    theme::{Alignment, Margin, PtyOutputBlockStyle},
 };
 use portable_pty::{MasterPty, PtySize, native_pty_system};
 use std::{
@@ -27,6 +28,54 @@ use unicode_width::UnicodeWidthStr;
 const DEFAULT_COLUMNS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
 const PTY_INPUT_QUEUE_MESSAGES: usize = 1024;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PtyFocusIndicatorState {
+    Focused,
+    Unfocused,
+}
+
+#[derive(Debug)]
+pub(crate) struct PtyFocusIndicator {
+    state: PtyFocusIndicatorState,
+    key_binding: String,
+}
+
+impl PtyFocusIndicator {
+    pub(crate) fn new(state: PtyFocusIndicatorState, key_binding: String) -> Self {
+        Self { state, key_binding }
+    }
+
+    fn label(&self, columns: u16) -> String {
+        let (state, action) = match self.state {
+            PtyFocusIndicatorState::Focused => ("FOCUSED", "release"),
+            PtyFocusIndicatorState::Unfocused => ("UNFOCUSED", "focus"),
+        };
+        let full = format!(" PTY {state} · {} to {action} ", self.key_binding);
+        if full.width() <= usize::from(columns) { full } else { format!(" PTY {state} ") }
+    }
+
+    fn style(&self) -> TextStyle {
+        match self.state {
+            PtyFocusIndicatorState::Focused => {
+                TextStyle::default().bold().fg_color(Color::Black).bg_color(Color::Yellow)
+            }
+            PtyFocusIndicatorState::Unfocused => {
+                TextStyle::default().bold().fg_color(Color::White).bg_color(Color::DarkGrey)
+            }
+        }
+    }
+}
+
+impl AsRenderOperations for PtyFocusIndicator {
+    fn as_render_operations(&self, dimensions: &WindowSize) -> Vec<RenderOperation> {
+        let line = WeightedLine::from(vec![Text::new(self.label(dimensions.columns), self.style())]);
+        vec![
+            RenderOperation::JumpToBottomRow { index: 0 },
+            RenderOperation::RenderText { line, alignment: Alignment::Right { margin: Margin::Fixed(1) } },
+        ]
+    }
+}
 
 #[derive(Default, Debug)]
 enum State {
@@ -453,6 +502,45 @@ mod tests {
         execute::SnippetExecutor,
         snippet::{SnippetAttributes, SnippetLanguage},
     };
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::focused(
+        PtyFocusIndicatorState::Focused,
+        80,
+        " PTY FOCUSED · <c-g> to release ",
+        TextStyle::default().bold().fg_color(Color::Black).bg_color(Color::Yellow)
+    )]
+    #[case::unfocused(
+        PtyFocusIndicatorState::Unfocused,
+        80,
+        " PTY UNFOCUSED · <c-g> to focus ",
+        TextStyle::default().bold().fg_color(Color::White).bg_color(Color::DarkGrey)
+    )]
+    #[case::compact(
+        PtyFocusIndicatorState::Focused,
+        20,
+        " PTY FOCUSED ",
+        TextStyle::default().bold().fg_color(Color::Black).bg_color(Color::Yellow)
+    )]
+    fn pty_focus_indicator(
+        #[case] state: PtyFocusIndicatorState,
+        #[case] columns: u16,
+        #[case] expected: &str,
+        #[case] expected_style: TextStyle,
+    ) {
+        let indicator = PtyFocusIndicator::new(state, "<c-g>".into());
+        let dimensions = WindowSize { columns, rows: 24, width: 0, height: 0 };
+        let operations = indicator.as_render_operations(&dimensions);
+        let [RenderOperation::JumpToBottomRow { index }, RenderOperation::RenderText { line, alignment }] =
+            operations.as_slice()
+        else {
+            panic!("unexpected indicator operations: {operations:?}");
+        };
+        assert_eq!(*index, 0);
+        assert_eq!(line, &WeightedLine::from(vec![Text::new(expected, expected_style)]));
+        assert_eq!(*alignment, Alignment::Right { margin: Margin::Fixed(1) });
+    }
 
     #[test]
     fn send_input_requires_running_process() {

@@ -17,7 +17,7 @@ cargo run -- -x examples/pty.md
 Useful keys:
 
 * `<c-e>` starts executable snippets on the current slide.
-* `<c-g>` releases keyboard focus from an interactive PTY.
+* `<c-g>` toggles keyboard focus for an interactive PTY.
 * `q` exits the presentation after focus has been released.
 
 <!-- end_slide -->
@@ -76,7 +76,7 @@ pwd
 printf '\e[32mcolor works\e[0m\n'
 ```
 
-Press `<c-g>` to give keyboard control back to presenterm.
+Press `<c-g>` to give keyboard control back to presenterm, then press it again to return to the shell.
 
 <!-- end_slide -->
 
@@ -92,7 +92,7 @@ exec bash --noprofile --norc -i
 
 Before pressing `<c-e>`, the reserved PTY area is already part of the slide.
 
-After pressing `<c-e>`, typing goes to the shell until `<c-g>`.
+After pressing `<c-e>`, typing goes to the shell until `<c-g>` releases focus. Press `<c-g>` again to refocus it.
 
 <!-- end_slide -->
 
@@ -159,7 +159,7 @@ Manual Test Checklist
 2. On each PTY slide, press `<c-e>` and confirm the process appears.
 3. In interactive PTY slides, type commands and confirm they reach the shell.
 4. Confirm arrows, tab, enter, backspace, `<c-c>`, and colored output work.
-5. Press `<c-g>` and confirm slide navigation works again.
+5. Press `<c-g>` and confirm slide navigation works, then press `<c-g>` again and confirm typing reaches the PTY.
 6. Confirm `standby` slides reserve space before execution.
 7. Confirm sized PTYs report the expected size with `stty size`.
 
