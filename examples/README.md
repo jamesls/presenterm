@@ -31,6 +31,17 @@ than how it looks like by default by using:
 
 [![asciicast](https://asciinema.org/a/irNPKwEkPZzFbQP6jIKfVL30b.svg)](https://asciinema.org/a/irNPKwEkPZzFbQP6jIKfVL30b)
 
+# PTY
+
+[Source](/examples/pty.md)
+
+This example shows pseudo-terminal execution, including interactive PTY input, standby output areas, explicit PTY sizes,
+and the focus rule for slides with multiple interactive PTYs. Run it with snippet execution enabled:
+
+```shell
+cargo run -- -x examples/pty.md
+```
+
 # Footer
 
 [Source](/examples/footer.md)
