@@ -1,6 +1,6 @@
 use crate::{
     ImageRegistry,
-    config::{default_mermaid_cli, default_mermaid_scale, default_snippet_render_threads, default_typst_ppi},
+    config::{default_mermaid_scale, default_snippet_render_threads, default_typst_ppi},
     markdown::{
         elements::{Line, Percent, Text},
         text_style::{Color, TextStyle},
@@ -19,6 +19,10 @@ use crate::{
     theme::{Alignment, D2Style, MermaidStyle, PresentationTheme, TypstStyle, raw::RawColor},
     tools::{ExecutionError, ThirdPartyTools},
 };
+use merman::{
+    MermaidConfig,
+    render::{HeadlessRenderer, raster::RasterOptions},
+};
 use std::{
     collections::{HashMap, VecDeque},
     fs, io, mem,
@@ -30,9 +34,7 @@ use std::{
 
 pub struct ThirdPartyConfigs {
     pub typst_ppi: String,
-    pub mermaid_cli: String,
-    pub mermaid_scale: String,
-    pub mermaid_puppeteer_file: Option<String>,
+    pub mermaid_scale: u32,
     pub mermaid_config_file: Option<String>,
     pub d2_scale: String,
     pub threads: usize,
@@ -68,10 +70,8 @@ impl ThirdPartyRender {
 impl Default for ThirdPartyRender {
     fn default() -> Self {
         let config = ThirdPartyConfigs {
-            mermaid_cli: default_mermaid_cli(),
             typst_ppi: default_typst_ppi().to_string(),
-            mermaid_scale: default_mermaid_scale().to_string(),
-            mermaid_puppeteer_file: None,
+            mermaid_scale: default_mermaid_scale(),
             mermaid_config_file: None,
             d2_scale: "-1".to_string(),
             threads: default_snippet_render_threads(),
@@ -198,35 +198,24 @@ impl Worker {
         if let Some(image) = self.state.lock().unwrap().cache.get(&snippet).cloned() {
             return Ok(image);
         }
-        let workdir = tempfile::Builder::default().prefix(".presenterm").tempdir()?;
-        let output_path = workdir.path().join("output.png");
-        let input_path = workdir.path().join("input.mmd");
-        fs::write(&input_path, input)?;
 
-        let input_path = input_path.to_string_lossy();
-        let output_path_str = output_path.to_string_lossy();
-        let mut args = vec![
-            "-i",
-            &input_path,
-            "-o",
-            &output_path_str,
-            "-s",
-            &self.shared.config.mermaid_scale,
-            "-t",
-            &style.theme,
-            "-b",
-            &style.background,
-        ];
-        if let Some(path) = &self.shared.config.mermaid_puppeteer_file {
-            args.extend(&["-p", path]);
-        }
+        let mut mermaid_config = MermaidConfig::default();
         if let Some(path) = &self.shared.config.mermaid_config_file {
-            args.extend(&["-c", path]);
+            let contents = fs::read(path)?;
+            mermaid_config = MermaidConfig::from_value(serde_json::from_slice(&contents)?);
         }
+        mermaid_config.set_value("theme", style.theme.clone().into());
 
-        ThirdPartyTools::mermaid(&self.shared.config.mermaid_cli, &args).run()?;
+        let [r, g, b, a] = csscolorparser::parse(&style.background)?.to_rgba8();
+        let background = format!("#{r:02x}{g:02x}{b:02x}{a:02x}");
+        let raster_options =
+            RasterOptions::default().with_scale(self.shared.config.mermaid_scale as f32).with_background(background);
+        let contents = HeadlessRenderer::new()
+            .with_site_config(mermaid_config)
+            .render_png_sync(&input, &raster_options)?
+            .ok_or(ThirdPartyRenderError::NoMermaidDiagram)?;
 
-        self.load_image(snippet, &output_path)
+        self.load_image_from_memory(snippet, &contents)
     }
 
     pub(crate) fn render_d2(&self, input: String, style: &D2Style) -> Result<Image, ThirdPartyRenderError> {
@@ -309,7 +298,11 @@ impl Worker {
 
     fn load_image(&self, snippet: ImageSnippet, path: &Path) -> Result<Image, ThirdPartyRenderError> {
         let contents = fs::read(path)?;
-        let image = image::load_from_memory(&contents)?;
+        self.load_image_from_memory(snippet, &contents)
+    }
+
+    fn load_image_from_memory(&self, snippet: ImageSnippet, contents: &[u8]) -> Result<Image, ThirdPartyRenderError> {
+        let image = image::load_from_memory(contents)?;
         let image = self.state.lock().unwrap().image_registry.register(ImageSpec::Generated(image))?;
         self.state.lock().unwrap().cache.insert(snippet, image.clone());
         Ok(image)
@@ -324,11 +317,23 @@ pub enum ThirdPartyRenderError {
     #[error("io: {0}")]
     Io(#[from] io::Error),
 
+    #[error("invalid mermaid configuration: {0}")]
+    MermaidConfig(#[from] serde_json::Error),
+
     #[error("invalid image: {0}")]
     InvalidImage(#[from] image::ImageError),
 
     #[error("invalid image: {0}")]
     RegisterImage(#[from] RegisterImageError),
+
+    #[error("mermaid rendering failed: {0}")]
+    Mermaid(#[from] merman::render::raster::RasterError),
+
+    #[error("invalid mermaid background color: {0}")]
+    MermaidBackground(#[from] csscolorparser::ParseColorError),
+
+    #[error("no mermaid diagram found")]
+    NoMermaidDiagram,
 
     #[error("unsupported color '{0}', only RGB is supported")]
     UnsupportedColor(String),
@@ -429,5 +434,39 @@ impl Pollable for OperationPollable {
             }
             RenderResult::Pending => PollableState::Unmodified,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::image::printer::ImageProperties;
+
+    #[test]
+    fn renders_mermaid_in_process() {
+        let config = ThirdPartyConfigs {
+            typst_ppi: default_typst_ppi().to_string(),
+            mermaid_scale: 1,
+            mermaid_config_file: None,
+            d2_scale: "-1".to_string(),
+            threads: 1,
+        };
+        let state = RenderPoolState {
+            requests: Default::default(),
+            image_registry: Default::default(),
+            cache: Default::default(),
+        };
+        let worker = Worker {
+            state: Arc::new(Mutex::new(state)),
+            shared: Arc::new(Shared { config, root_dir: ".".to_string(), signal: Default::default() }),
+        };
+        let style = MermaidStyle { theme: "dark".to_string(), background: "red".to_string() };
+
+        let image =
+            worker.render_mermaid("flowchart LR\n  A --> B".to_string(), &style).expect("mermaid rendering failed");
+
+        let (width, height) = image.image().dimensions();
+        assert!(width > 0);
+        assert!(height > 0);
     }
 }

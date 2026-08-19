@@ -11,12 +11,10 @@ sequenceDiagram
 ```
 ~~~
 
-**This requires having [mermaid-cli](https://github.com/mermaid-js/mermaid-cli) installed**.
-
-Note that because the mermaid CLI will spin up a browser under the hood, this may not work in all environments and can 
-also be a bit slow (e.g. ~2 seconds to generate every image). Mermaid graphs are rendered asynchronously by a number of 
-threads that can be configured in the [configuration file](../../configuration/settings.md#snippet-rendering-threads). 
-This configuration value currently defaults to 2.
+Mermaid graphs are rendered in-process by [merman](https://github.com/Latias94/merman), a pure Rust implementation, so
+no external CLI or browser is required. Graphs are rendered asynchronously by a number of threads that can be configured
+in the [configuration file](../../configuration/settings.md#snippet-rendering-threads). This configuration value
+currently defaults to 2.
 
 The size of the rendered image can be configured by changing:
 * The `mermaid.scale` [configuration parameter](../../configuration/settings.md#mermaid-scaling).
@@ -41,7 +39,7 @@ cause the image to become blurry.
 The theme of the rendered mermaid diagrams can be changed through the following [theme](../themes/introduction.md) 
 parameters:
 
-* `mermaid.background` the background color passed to the CLI (e.g., `transparent`, `red`, `#F0F0F0`).
+* `mermaid.background` the rendered image background color (e.g., `transparent`, `red`, `#F0F0F0`).
 * `mermaid.theme` the [mermaid theme](https://mermaid.js.org/config/theming.html#available-themes) to use.
 
 ## Always render diagrams
