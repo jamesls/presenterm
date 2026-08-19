@@ -17,7 +17,7 @@ cargo binstall presenterm
 
 #### From source
 
-Alternatively, build from source by downloading [rust](https://www.rust-lang.org/) and running:
+Alternatively, build from source with Rust 1.95 or newer by running:
 
 ```bash
 cargo install --locked presenterm

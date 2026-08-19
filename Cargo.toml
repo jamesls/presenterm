@@ -6,6 +6,7 @@ repository = "https://github.com/mfontanini/presenterm"
 license = "BSD-2-Clause"
 version = "0.16.1"
 edition = "2021"
+rust-version = "1.95"
 
 [dependencies]
 anyhow = "1"
@@ -22,7 +23,7 @@ flate2 = "1.0"
 image = { version = "0.25", features = ["gif", "jpeg", "png"], default-features = false }
 icy_sixel = "0.5"
 merge-struct = "0.1.0"
-merman = { git = "https://github.com/Latias94/merman", rev = "a8c3bbfbb42138a52189a5e4612e112a4fedfe56", features = ["raster"] }
+merman = { version = "0.7", features = ["raster"] }
 itertools = "0.14"
 once_cell = "1.19"
 portable-pty = "0.9"
